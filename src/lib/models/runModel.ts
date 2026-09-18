@@ -1,14 +1,13 @@
 import { AI, LocalStorage, environment, getPreferenceValues } from "@raycast/api";
-import { JSONObject } from "../common/types";
 import { Model } from "./types";
 import { ExtensionPreferences } from "../preferences/types";
 import fetch from "node-fetch";
+import { httpError, readJSONModelResponse, readStreamingModelResponse, requestError } from "./custom-model-http";
 import {
   RAYCAST_AI_FALLBACK_MODEL,
   RAYCAST_AI_REPRESENTATIONS,
   RaycastAIRepresentation,
   getFinalSchema,
-  valueForKeyPath,
 } from "./model-utils";
 
 /**
@@ -62,7 +61,6 @@ export default async function runModel(basePrompt: string, prompt: string, input
 
     // If the endpoint is a URL, use the fetch hook
     const headers: { [key: string]: string } = {
-      method: "POST",
       "Content-Type": "application/json",
     };
 
@@ -94,56 +92,19 @@ export default async function runModel(basePrompt: string, prompt: string, input
         model: "gpt-3.5-turbo",
       });
     } else {
-      const fetchResponse = await fetch(targetModel.endpoint, {
-        method: "POST",
-        headers: headers,
-        body: JSON.stringify(modelSchema),
-      });
+      try {
+        const response = await fetch(targetModel.endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(modelSchema),
+        });
+        if (!response.ok) throw await httpError(response);
 
-      if (targetModel.outputTiming == "sync") {
-        // Send the request and wait for the complete response
-        const response = fetchResponse;
-        if (response.ok) {
-          try {
-            const jsonData = await response.json();
-            return valueForKeyPath(jsonData as JSONObject, targetModel.outputKeyPath) as string;
-          } catch {
-            return "Couldn't parse model output";
-          }
-        } else {
-          return response.statusText;
-        }
-      } else if (targetModel.outputTiming == "async") {
-        // Send the request and parse each data chunk as it arrives
-        const response = fetchResponse;
-
-        if (response.ok && response.body != null) {
-          const jsonData = (await response.text()).split("\n").map((line) => {
-            try {
-              return JSON.parse(line.replace(/data: ?/g, ""));
-            } catch (error) {
-              return undefined;
-            }
-          });
-
-          const texts = jsonData.map((entry) => {
-            if (entry == undefined) {
-              return "";
-            } else {
-              return valueForKeyPath(entry as JSONObject, targetModel.outputKeyPath) as string;
-            }
-          });
-
-          let text = "";
-          texts.forEach((t) => {
-            if (t?.length) {
-              text += t.replaceAll(text, "");
-            }
-          });
-          return text;
-        } else {
-          return response.statusText;
-        }
+        return targetModel.outputTiming == "sync"
+          ? await readJSONModelResponse(response, targetModel.outputKeyPath)
+          : await readStreamingModelResponse(response, targetModel.outputKeyPath);
+      } catch (requestFailure) {
+        return requestError(requestFailure);
       }
     }
   });
